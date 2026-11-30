@@ -1,0 +1,16 @@
+{
+  "_comment": "Room size and board positions in metres, measured from one corner (x along the width, y along the depth). 3 transmitters on three different walls, 7 receivers around the rest of the perimeter. Edit to match your room; names must match each board's setup (tx-N, rx-N).",
+  "room": [5.0, 4.0],
+  "boards": {
+    "tx-1": [0.0, 2.0],
+    "tx-2": [3.3, 4.0],
+    "tx-3": [3.3, 0.0],
+    "rx-1": [0.0, 4.0],
+    "rx-2": [1.7, 4.0],
+    "rx-3": [5.0, 4.0],
+    "rx-4": [5.0, 2.0],
+    "rx-5": [5.0, 0.0],
+    "rx-6": [1.7, 0.0],
+    "rx-7": [0.0, 0.0]
+  }
+}

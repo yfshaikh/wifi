@@ -10,8 +10,11 @@ For each board you plug in (COM port, one board at a time), this:
 Your Wi-Fi password is asked once with a hidden prompt, sent only to the
 boards over USB, and never written to disk or printed.
 
-  python3 setup_boards.py --role tx
+  python3 setup_boards.py --role tx --rate 30        # names them tx-1, tx-2, ...
   python3 setup_boards.py --role rx --first 1        # names them rx-1, rx-2, ...
+
+With several transmitters, lower each one's rate (--rate 30 for three) so every
+receiver still gets about 100 frames/s in total.
 """
 
 import argparse
@@ -81,7 +84,8 @@ def configure(port, settings):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--role", choices=["tx", "rx"], required=True)
-    ap.add_argument("--first", type=int, default=1, help="number of the first receiver (rx-N)")
+    ap.add_argument("--first", type=int, default=1, help="number of the first board (tx-N / rx-N)")
+    ap.add_argument("--rate", type=int, default=100, help="TX frames per second (use 30 with three TXs)")
     ap.add_argument("--hub-ip", default=None, help="laptop IP for receivers (default: this Mac's en0 address)")
     ap.add_argument("--no-flash", action="store_true", help="only configure, don't flash")
     args = ap.parse_args()
@@ -95,7 +99,7 @@ def main():
     n = args.first
     done = []
     while True:
-        name = "tx" if args.role == "tx" else f"rx-{n}"
+        name = f"{args.role}-{n}"
         if input(f"\nPlug in the board for {name} by its COM port, then press Enter (q to finish): ").strip().lower() == "q":
             break
         ports = board_ports()
@@ -106,7 +110,12 @@ def main():
         if not args.no_flash and not flash(args.role, port):
             continue
         settings = [("STASSID", ssid), ("STAPASS", password)]
-        if args.role == "rx":
+        if args.role == "tx":
+            if not 1 <= n <= 9:
+                print("  Transmitters are numbered 1-9.")
+                break
+            settings += [("TXID", n), ("RATE", args.rate)]
+        else:
             settings += [("NODEID", name), ("MQTTHOST", hub_ip)]
         print("  configuring ...", end="", flush=True)
         boot = configure(port, settings)
@@ -123,8 +132,6 @@ def main():
                                 else "not connected yet (is mosquitto running on this Mac?)"))
         print(f"  Label this board '{name}' and unplug it.")
         done.append(name)
-        if args.role == "tx":
-            break
         n += 1
 
     print(f"\nSet up: {', '.join(done) or 'nothing'}")

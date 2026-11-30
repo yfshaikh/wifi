@@ -81,27 +81,33 @@ def motion_score(amps, window=MOTION_WINDOW):
     return np.sqrt(np.clip(var, 0, None)).mean(axis=1)
 
 
+def tx_name(mac):
+    """'1A:00:00:00:00:02' -> 'tx-2' (the TX number is the MAC's last byte)."""
+    return f"tx-{int(mac.split(':')[-1], 16)}"
+
+
 class NodeStats:
-    """Per-receiver counters. Loss is measured from gaps in the TX's 802.11
-    sequence numbers, which every receiver sees identically."""
+    """Per-receiver counters. Loss is measured from gaps in each TX's 802.11
+    sequence numbers (tracked per transmitter, since every TX counts on its own)."""
 
     def __init__(self):
         self.received = 0
         self.expected = 0
-        self.last_rx_seq = None
+        self.last_rx_seq = {}       # tx mac -> last sequence number seen
         self.last_arrival = 0.0
         self.invalid_total = 0
 
-    def update(self, rx_seq, invalid_total, now):
-        if self.last_rx_seq is not None:
-            gap = (rx_seq - self.last_rx_seq) % SEQ_MOD
+    def update(self, mac, rx_seq, invalid_total, now):
+        last = self.last_rx_seq.get(mac)
+        if last is not None:
+            gap = (rx_seq - last) % SEQ_MOD
             if gap == 0:
                 return          # duplicate frame
             self.expected += gap
         else:
             self.expected += 1
         self.received += 1
-        self.last_rx_seq = rx_seq
+        self.last_rx_seq[mac] = rx_seq
         self.last_arrival = now
         self.invalid_total = invalid_total
 
@@ -117,7 +123,7 @@ class Hub:
         os.makedirs(data_dir, exist_ok=True)
         self._writers = {}          # node_id -> (csv.writer, file handle)
         self.stats = {}             # node_id -> NodeStats
-        self._histories = {}        # node_id -> live-plot history
+        self._histories = {}        # (node_id, tx mac) -> live-plot history, one per link
         self._lock = threading.Lock()
 
     # ----- CSV writing -----
@@ -147,14 +153,15 @@ class Hub:
             return
         try:
             node_id = fields[FIELD["node_id"]]
+            mac = fields[FIELD["mac"]]
             rx_seq = int(fields[FIELD["rx_seq"]])
             invalid_total = int(fields[FIELD["invalid_total"]])
             now = time.time()
             with self._lock:
                 self._writer_for(node_id).writerow([f"{now:.6f}", *fields])
-                self.stats.setdefault(node_id, NodeStats()).update(rx_seq, invalid_total, now)
+                self.stats.setdefault(node_id, NodeStats()).update(mac, rx_seq, invalid_total, now)
                 if self.live:
-                    h = self._histories.setdefault(node_id, {
+                    h = self._histories.setdefault((node_id, mac), {
                         "t": collections.deque(maxlen=LIVE_SECONDS * 120),
                         "amp": collections.deque(maxlen=LIVE_SECONDS * 120)})
                     h["t"].append(now)
@@ -184,9 +191,14 @@ class Hub:
                 print("[hub] " + line, file=sys.stderr)
 
     # ----- live plot -----
+    def link_snapshot(self):
+        """{(node_id, tx mac): (times, amplitude rows)} for every link, copied under the lock."""
+        with self._lock:
+            return {k: (list(h["t"]), list(h["amp"])) for k, h in self._histories.items() if h["t"]}
+
     def live_plot(self, heat_node=None):
-        """Top: CSI heatmap for one receiver. Bottom: motion score for every
-        receiver, so you can see which links react as someone moves."""
+        """Top: CSI heatmap for one link. Bottom: motion score for every link
+        (transmitter -> receiver), so you can see which links react as someone moves."""
         # No matplotlib.use(): the default interactive backend is the right one.
         import matplotlib.pyplot as plt
         from matplotlib.animation import FuncAnimation
@@ -195,31 +207,33 @@ class Hub:
         fig.canvas.manager.set_window_title("CSI hub -- live")
 
         def refresh(_frame):
+            snap = self.link_snapshot()
             with self._lock:
-                snap = {n: (list(h["t"]), list(h["amp"])) for n, h in self._histories.items() if h["t"]}
                 loss = {n: s.loss for n, s in self.stats.items()}
             if not snap:
                 return []
             now = time.time()
             ax_heat.clear()
             ax_motion.clear()
-            shown = heat_node if heat_node in snap else sorted(snap)[0]
-            for node_id in sorted(snap):
-                t, amps = snap[node_id]
+            links = sorted(snap)
+            shown = next((k for k in links if k[0] == heat_node), links[0])
+            for link in links:
+                node_id, mac = link
+                t, amps = snap[link]
                 k = min(len(a) for a in amps)
                 a = np.array([x[:k] for x in amps])
                 t = np.array(t) - now
-                if node_id == shown:
+                if link == shown:
                     ax_heat.imshow(a.T, aspect="auto", origin="lower", cmap="viridis",
                                    extent=[t[0], t[-1], 0, k],
                                    vmin=np.percentile(a, 2), vmax=np.percentile(a, 98))
                 if len(a) > MOTION_WINDOW:
                     ax_motion.plot(t[MOTION_WINDOW - 1:], motion_score(a), lw=1.2,
-                                   label=f"{node_id} (loss {loss.get(node_id, 0):.0%})")
-            ax_heat.set_title(f"{shown}: CSI amplitude per subcarrier", fontsize=10)
+                                   label=f"{tx_name(mac)}→{node_id} (loss {loss.get(node_id, 0):.0%})")
+            ax_heat.set_title(f"{tx_name(shown[1])}→{shown[0]}: CSI amplitude per subcarrier", fontsize=10)
             ax_heat.set_ylabel("subcarrier")
             ax_heat.set_xlim(-LIVE_SECONDS, 0)
-            ax_motion.set_title("motion score per receiver  (flat = still, spikes = movement)", fontsize=10)
+            ax_motion.set_title("motion score per link  (flat = still, spikes = movement)", fontsize=10)
             ax_motion.set_xlim(-LIVE_SECONDS, 0)
             ax_motion.set_ylim(bottom=0)
             ax_motion.set_xlabel("seconds ago")

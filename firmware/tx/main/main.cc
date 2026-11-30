@@ -40,6 +40,7 @@
  *  SETTINGS (typed over USB serial as "KEY: value", saved in flash)
  *    STASSID, STAPASS   your home WiFi (2.4 GHz)
  *    RATE               frames per second (applies immediately)
+ *    TXID               this transmitter's number, 1-9 (several TXs need different numbers)
  *    SHOWCONFIG         print the current settings
  *    REBOOT             restart, applying new settings
  *
@@ -83,6 +84,7 @@ struct Settings {
     char wifi_ssid[64];
     char wifi_password[64];
     int  packet_rate;      // frames per second
+    int  tx_id;            // 1-9; becomes the last byte of our MAC address
 };
 static Settings settings;   // `static` at file scope = private to this file
 
@@ -102,6 +104,7 @@ static const SettingDef SETTINGS[] = {
     {"STASSID", "sta_ssid",     settings.wifi_ssid,     sizeof(settings.wifi_ssid),     nullptr},
     {"STAPASS", "sta_password", settings.wifi_password, sizeof(settings.wifi_password), nullptr},
     {"RATE",    "packet_rate",  nullptr,                0,                              &settings.packet_rate},
+    {"TXID",    "tx_id",        nullptr,                0,                              &settings.tx_id},
 };
 
 static void settings_load() {
@@ -109,6 +112,7 @@ static void settings_load() {
     strlcpy(settings.wifi_ssid,     CONFIG_STA_SSID,     sizeof(settings.wifi_ssid));
     strlcpy(settings.wifi_password, CONFIG_STA_PASSWORD, sizeof(settings.wifi_password));
     settings.packet_rate = CONFIG_PACKET_RATE;
+    settings.tx_id = 1;
 
     // 2) Override with whatever was saved over serial. If nothing was ever
     //    saved, the namespace doesn't exist yet and we keep the defaults.
@@ -176,11 +180,12 @@ static void settings_print() {
  *  2. THE TRANSMITTER
  * ========================================================================== */
 
-// Our fixed sender address. Receivers keep only frames whose sender starts
-// with 1a:00:00:00:00, so they need no per-TX setup. The last byte is the TX
-// number; a second TX would use ...:02. The 0x1a first byte has the "locally
-// administered" bit set, so it can't clash with a real manufacturer's address.
-static const uint8_t TX_MAC[6] = {0x1a, 0x00, 0x00, 0x00, 0x00, 0x01};
+// Our sender address. Receivers keep only frames whose sender starts with
+// 1a:00:00:00:00, so they need no per-TX setup. The last byte is the TX number
+// (TXID setting), so several transmitters stay distinguishable: TX 2 sends as
+// ...:02. The 0x1a first byte has the "locally administered" bit set, so it
+// can't clash with a real manufacturer's address. Filled in by app_main.
+static uint8_t TX_MAC[6] = {0x1a, 0x00, 0x00, 0x00, 0x00, 0x01};
 
 // ESP-NOW's broadcast address: every board on the channel receives it.
 static const uint8_t BROADCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -394,13 +399,16 @@ extern "C" void app_main() {
     settings_load();
     settings_print();
 
+    // TXID 1-9 becomes the last MAC byte; out-of-range values fall back to 1.
+    TX_MAC[5] = (settings.tx_id >= 1 && settings.tx_id <= 9) ? settings.tx_id : 1;
+
     wifi_start();   // join the home WiFi (continues in the background)
-    ESP_LOGI(TAG, "sending as " MACSTR " at %d frames/s", MAC2STR(TX_MAC), settings.packet_rate);
+    ESP_LOGI(TAG, "TX %d sending as " MACSTR " at %d frames/s", settings.tx_id, MAC2STR(TX_MAC), settings.packet_rate);
 
     // xTaskCreate(function, name, stack size in bytes, argument, priority, handle out).
     // Priority 5 keeps both below the WiFi driver (23), which does the real work.
     xTaskCreate(&tx_task, "tx", 4096, nullptr, 5, nullptr);
     xTaskCreate(&console_task, "console", 4096, nullptr, 5, nullptr);
-    printf("Type KEY: value (STASSID, STAPASS, RATE), SHOWCONFIG or REBOOT.\n");
+    printf("Type KEY: value (STASSID, STAPASS, RATE, TXID), SHOWCONFIG or REBOOT.\n");
     // app_main returns here; the tasks above keep running.
 }
